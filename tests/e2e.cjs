@@ -47,8 +47,8 @@ const step = (s) => console.log('ok', s);
   step('на диске только шифр');
 
   const save = async (label) => { const [d] = await Promise.all([page.waitForEvent('download'), page.click(`button:has-text("${label}")`)]); return { name: d.suggestedFilename(), file: await d.path() }; };
-  const md = await save('Скачать Markdown'), text = fs.readFileSync(md.file, 'utf8');
-  assert(md.name.endsWith('.md') && text.includes('### Как прошёл день?') && text.includes('Дописано руками.') && text.includes('Второй ответ, исправлен')); step('Markdown');
+  await page.click('text=Выгрузить в Markdown'); const md = await save('Выгрузить'), text = fs.readFileSync(md.file, 'utf8');
+  assert(md.name.endsWith('.md') && text.includes('### Как прошёл день?') && text.includes('Дописано руками.') && text.includes('Второй ответ, исправлен')); step('Markdown'); await page.click('text=На главную');
   const copy = await save('Резервная копия'), copyText = fs.readFileSync(copy.file, 'utf8');
   assert(!copyText.includes('Второй'));
 

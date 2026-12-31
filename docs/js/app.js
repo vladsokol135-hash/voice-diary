@@ -4,11 +4,11 @@ import * as db from './db.js';
 import * as speech from './speech.js';
 import { append } from './words.js';
 import { WrongPassword } from './vault.js';
-import { diaryToMarkdown, entryToMarkdown, isoDay } from './markdown.js';
+import { dayFiles, diaryToMarkdown, entryToMarkdown, isoDay } from './markdown.js';
+import { zip } from './zip.js';
 
 const app = document.getElementById('app');
 const DAY = 86_400_000;
-const LOCK_AFTER = 2 * 60_000;
 
 // ---- Мелочи ----
 function h(tag, props = {}, ...children) {
@@ -35,6 +35,7 @@ function toast(text) {
 const guard = (fn) => async (...a) => { try { await fn(...a); } catch (e) { console.error(e); toast(e.message || 'Что-то пошло не так'); } };
 const saveEntry = (e) => diary.save(e).catch((err) => { console.error(err); toast('Не удалось сохранить запись. Скопируй текст, чтобы не потерять его.'); });
 const dateText = (ts) => new Intl.DateTimeFormat('ru', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(ts);
+const dayText = (ts) => new Intl.DateTimeFormat('ru', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(ts);
 const touch = navigator.maxTouchPoints > 1;
 const isApple = /iPad|iPhone/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && touch);
 const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
@@ -151,6 +152,8 @@ let isOpen = false;
 let update = null; // новая версия приложения, которая ждёт включения
 
 async function homeScreen() {
+  if (locking) return;
+  if (!isOpen) lastActive = Date.now();
   isOpen = true; leave = null;
   const list = diary.sorted(), drafts = list.filter((e) => e.status === 'draft'), done = list.filter((e) => e.status === 'done');
   const last = await db.getMeta('backupAt');
@@ -173,7 +176,7 @@ async function homeScreen() {
       h('div', { class: 'row' },
         h('button', { onclick: guard(makeBackup) }, 'Резервная копия'),
         h('button', { onclick: guard(restoreFlow) }, 'Восстановить'),
-        h('button', { disabled: !done.length, onclick: guard(exportAll) }, 'Скачать Markdown')),
+        h('button', { disabled: !done.length, onclick: exportScreen }, 'Выгрузить в Markdown')),
       h('p', { class: 'small soft' }, 'Резервная копия зашифрована твоим паролем. Файл Markdown обычный: его прочитает любой, кто откроет.')));
 }
 const plural = new Intl.PluralRules('ru');
@@ -190,8 +193,35 @@ async function makeBackup() {
   homeScreen();
   toast('Копия готова. Храни её отдельно от планшета.');
 }
-async function exportAll() {
-  await giveFile(`diary-${isoDay(Date.now())}.md`, diaryToMarkdown(diary.sorted().filter((e) => e.status === 'done')), 'text/markdown');
+function exportScreen() {
+  leave = null;
+  const done = diary.sorted().filter((e) => e.status === 'done');
+  const from = h('input', { type: 'date', value: isoDay(done.at(-1).createdAt), oninput: refresh });
+  const to = h('input', { type: 'date', value: isoDay(done[0].createdAt), oninput: refresh });
+  const one = h('input', { type: 'radio', name: 'split', checked: true }), byDay = h('input', { type: 'radio', name: 'split' });
+  const count = h('p', { class: 'soft' });
+  // Даты вида 2026-12-31 сравниваются как строки. Пустое поле не ограничивает.
+  const chosen = () => done.filter((e) => { const d = isoDay(e.createdAt); return (!from.value || d >= from.value) && (!to.value || d <= to.value); });
+  const go = h('button', { class: 'main', onclick: guard(async () => {
+    const list = chosen(), name = `diary-${isoDay(Date.now())}`;
+    if (byDay.checked) await giveFile(`${name}.zip`, zip(dayFiles(list)), 'application/zip');
+    else await giveFile(`${name}.md`, diaryToMarkdown(list), 'text/markdown');
+  }) }, 'Выгрузить');
+  function refresh() {
+    const list = chosen();
+    count.textContent = list.length ? `Записей: ${list.length}, дней: ${dayFiles(list).length}` : 'За этот период записей нет.';
+    go.disabled = !list.length;
+  }
+  refresh();
+  show(h('div', {}, h('button', { class: 'link', onclick: homeScreen }, 'На главную')),
+    h('h1', {}, 'Выгрузка в Markdown'),
+    h('section', {}, h('h2', {}, 'Период'), h('div', { class: 'row' }, h('label', {}, 'С', from), h('label', {}, 'По', to))),
+    count,
+    h('section', { class: 'stack' }, h('h2', {}, 'Как разложить'),
+      h('label', { class: 'check' }, one, h('span', {}, 'Всё в одном файле')),
+      h('label', { class: 'check' }, byDay, h('span', {}, 'Отдельный файл на каждый день', h('span', { class: 'soft small' }, 'Файлы вида 2026-12-31.md придут одним ZIP-архивом.')))),
+    h('p', { class: 'small soft' }, 'Эти файлы не зашифрованы: их прочитает любой, кто откроет.'),
+    h('div', {}, go));
 }
 
 // ---- Настройки: темы и вопросы ----
@@ -213,7 +243,26 @@ function settingsScreen() {
         h('button', { onclick: () => formatScreen(f) }, h('strong', {}, f.title), h('div', { class: 'soft small' }, questionCount(f))),
         moveButtons(f.title, i, list.length, (j) => change(swap(list, i, j)))))),
       h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => formatScreen() }, 'Добавить тему'),
-        missing.length > 0 && h('button', { onclick: () => change([...list, ...missing]) }, `Вернуть: ${missing.map((f) => f.title).join(', ')}`))));
+        missing.length > 0 && h('button', { onclick: () => change([...list, ...missing]) }, `Вернуть: ${missing.map((f) => f.title).join(', ')}`))),
+    autoLockSection());
+}
+
+const MIN_LOCK = 10, MAX_LOCK = 86_400;
+function autoLockSection() {
+  const now = diary.autoLock();
+  const on = h('input', { type: 'checkbox', checked: now.on, onchange: guard(save) });
+  const seconds = h('input', { type: 'number', inputMode: 'numeric', min: MIN_LOCK, max: MAX_LOCK, step: 1, value: now.seconds, onchange: guard(save) });
+  const field = h('label', { hidden: !now.on }, 'Через сколько секунд', seconds);
+  async function save() {
+    const n = Math.round(Number(seconds.value)) || diary.autoLock().seconds;
+    seconds.value = Math.min(MAX_LOCK, Math.max(MIN_LOCK, n));
+    field.hidden = !on.checked;
+    await diary.saveAutoLock(on.checked, Number(seconds.value));
+    toast(on.checked ? `Дневник закроется через ${seconds.value} с бездействия` : 'Дневник больше не закрывается сам');
+  }
+  return h('section', { class: 'stack' }, h('h2', {}, 'Автоматическая блокировка'),
+    h('label', { class: 'check' }, on, h('span', {}, 'Закрывать дневник при бездействии')), field,
+    h('p', { class: 'small soft' }, `Действует и когда приложение свёрнуто. Пока ты говоришь, дневник не закроется, а набранный текст перед закрытием сохранится. Минимум ${MIN_LOCK} секунд.`));
 }
 
 function formatScreen(format) {
@@ -306,6 +355,7 @@ function interview(entry) {
     const base = text.value;
     const r = new speech.Recording({
       onText: (live, final) => {
+        if (append(base, live) !== text.value) lastActive = Date.now(); // речь тоже считается действием
         text.value = append(base, live);
         text.scrollTop = text.scrollHeight;
         const ready = append(base, final);
@@ -360,7 +410,7 @@ function interview(entry) {
   refresh();
   show(h('div', { class: 'interview' },
     h('div', { class: 'row spread' }, h('span', { class: 'soft' }, `${entry.title}, вопрос ${entry.step + 1} из ${entry.answers.length}`), exit),
-    h('h1', {}, a.q), engineStatus(), text,
+    h('div', {}, h('h1', {}, a.q), h('p', { class: 'soft' }, dayText(entry.createdAt))), engineStatus(), text,
     h('div', { class: 'row spread' }, back, mic, next)));
 }
 
@@ -394,18 +444,36 @@ function editScreen(entry, justFinished = false) {
 }
 
 // ---- Блокировка: перезагрузка стирает ключ и текст из памяти ----
+let locking = false;
 async function lock() {
-  try { await leave?.(); } catch (e) { console.error(e); }
-  await diary.settled();
+  if (locking) return;
+  locking = true;
+  const save = leave;
+  show(h('p', { class: 'soft' }, 'Закрываю дневник…'));
+  // Распознавание может дописывать последние слова, но держать дневник открытым не должно.
+  const saved = (async () => { await save?.(); await diary.settled(); })().catch((e) => console.error(e));
+  await Promise.race([saved, new Promise((r) => setTimeout(r, 15_000))]);
   location.reload();
 }
-let hiddenAt = 0;
+
+// Считаем по часам, а не таймером: на спящем устройстве таймеры стоят.
+let lastActive = Date.now(), warned = false;
+function checkIdle() {
+  if (!isOpen || locking) return;
+  if (engine.state === 'loading') lastActive = Date.now(); // не обрываем скачивание модели
+  const { on, seconds } = diary.autoLock();
+  const left = on ? seconds - (Date.now() - lastActive) / 1000 : Infinity;
+  if (left <= 0) return lock();
+  if (left > 10) warned = false;
+  else if (!warned && seconds >= 30) { warned = true; toast('Дневник закроется через 10 секунд. Коснись экрана, чтобы продолжить.'); }
+}
+function active() { checkIdle(); lastActive = Date.now(); }
+for (const type of ['pointerdown', 'pointermove', 'keydown', 'input', 'wheel', 'touchmove']) addEventListener(type, active, { passive: true, capture: true });
+setInterval(checkIdle, 1000);
 document.addEventListener('visibilitychange', async () => {
-  if (!isOpen) return;
-  if (document.hidden) {
-    hiddenAt = Date.now();
-    try { await leave?.(); } catch (e) { console.error(e); }
-  } else if (hiddenAt && Date.now() - hiddenAt > LOCK_AFTER) lock();
+  if (!isOpen || locking) return;
+  if (!document.hidden) return checkIdle();
+  try { await leave?.(); } catch (e) { console.error(e); }
 });
 
 // ---- Запуск ----

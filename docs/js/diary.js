@@ -11,15 +11,17 @@ export const entries = new Map();
 const SETTINGS = 'settings';
 let settings = null;
 export const formats = () => settings?.formats ?? FORMATS;
-export function saveFormats(list) {
-  settings = { ...settings, id: SETTINGS, updatedAt: Date.now(), formats: structuredClone(list) };
+export const saveFormats = (list) => saveSettings({ formats: structuredClone(list) });
+export const autoLock = () => settings?.autoLock ?? { on: true, seconds: 300 };
+export const saveAutoLock = (on, seconds) => saveSettings({ autoLock: { on, seconds } });
+function saveSettings(part) {
+  settings = { ...settings, ...part, id: SETTINGS, updatedAt: Date.now() };
   const snapshot = settings;
   return inOrder(async () => db.putRecord(await seal(key, snapshot)));
 }
 function remember(item) {
   if (item.id === SETTINGS) settings = item; else entries.set(item.id, item);
 }
-const known = (id) => id === SETTINGS ? settings : entries.get(id);
 
 export const exists = async () => Boolean(await db.getMeta('vault'));
 
@@ -81,7 +83,10 @@ export async function restore(text, password) {
     key = k;
     return entries.size;
   }
-  const fresh = list.filter((e) => !(known(e.id)?.updatedAt >= e.updatedAt));
+  const fresh = list.filter((e) => e.id !== SETTINGS && !(entries.get(e.id)?.updatedAt >= e.updatedAt));
+  // Настройки объединяем: чего нет в более новых, берём из более старых.
+  const theirs = list.find((e) => e.id === SETTINGS);
+  if (theirs) fresh.push(settings?.updatedAt >= theirs.updatedAt ? { ...theirs, ...settings } : { ...settings, ...theirs });
   const sealed = await Promise.all(fresh.map((e) => seal(key, e)));
   await inOrder(() => db.putAll(sealed));
   fresh.forEach(remember);
