@@ -1,6 +1,6 @@
 // Приложение работает без интернета: всё отдаётся из кэша.
 // VERSION обновляет tools/version.mjs, иначе устройства не увидят новую версию.
-const VERSION = 'a5872f856a43';
+const VERSION = '80d998b615c1';
 const ENGINE_CACHE = 'diary-engine-1'; // движок и модель кладёт сюда js/speech.js
 const SHELL = ['./', 'style.css', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
   ...['app', 'formats', 'diary', 'db', 'vault', 'words', 'speech', 'markdown', 'speech-worker', 'mic-worklet'].map((n) => `js/${n}.js`)];

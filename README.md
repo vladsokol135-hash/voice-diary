@@ -18,11 +18,12 @@
 
 ## Разработка
 
-Сборки нет, это обычные файлы в `docs/`. Вопросы: `docs/js/formats.js`.
+Сборки нет, это обычные файлы в `docs/`. Темы и вопросы меняются в приложении, в настройках. Исходный набор: `docs/js/formats.js`.
 
 ```
 node tools/version.mjs   # после любой правки в docs/, иначе устройства не увидят обновление
 node tests/e2e.cjs       # сквозной тест, нужен Playwright с Chromium
+node tests/settings.cjs  # темы и вопросы
 ```
 
 При замене файлов в `docs/engine/` смени имя `ENGINE_CACHE` в `docs/js/speech.js` и `docs/sw.js`.

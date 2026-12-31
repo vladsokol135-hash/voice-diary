@@ -49,6 +49,14 @@ textarea { resize: none; line-height: 1.6; min-height: 120px; }
   width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none;
   padding: 14px 0; display: block;
 }
+.list .item { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); }
+.list .item button:first-child { flex: 1; border-bottom: 0; }
+.list .item button.icon { width: 46px; border: 1px solid var(--line); border-radius: 12px; padding: 0; text-align: center; background: var(--card); }
+button.icon { width: 46px; padding: 0; font-size: 20px; }
+.question { display: flex; gap: 12px; align-items: flex-start; }
+.question textarea { flex: 1; min-height: 0; }
+.question .row { gap: 6px; flex-wrap: nowrap; }
+@media (max-width: 560px) { .question { flex-direction: column; } .question textarea { flex: none; } }
 .list .preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
 .note ol { margin: 8px 0 0; padding-left: 22px; }

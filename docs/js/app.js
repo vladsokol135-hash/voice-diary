@@ -157,13 +157,16 @@ async function homeScreen() {
   const changed = done.some((e) => !last || e.updatedAt > last);
   const remind = changed && (last ? Date.now() - last > 7 * DAY : done.length >= 3);
 
-  show(h('div', { class: 'row spread' }, h('h1', {}, 'О чём поговорим?'), h('button', { class: 'link', onclick: lock }, 'Закрыть дневник')),
+  show(h('div', { class: 'row spread' }, h('h1', {}, 'О чём поговорим?'), h('div', { class: 'row' },
+      h('button', { class: 'link', onclick: settingsScreen }, 'Настройки'), h('button', { class: 'link', onclick: lock }, 'Закрыть дневник'))),
     engineStatus(),
     update && h('div', { class: 'note row spread' }, h('span', {}, 'Есть новая версия приложения.'), h('button', { onclick: () => update.postMessage('activate') }, 'Обновить')),
     remind && h('div', { class: 'note row spread' },
       h('span', {}, last ? 'Последней резервной копии больше недели.' : 'Резервной копии ещё нет. Без неё потеря планшета означает потерю дневника.'),
       h('button', { class: 'main', onclick: guard(makeBackup) }, 'Сделать копию')),
-    h('div', { class: 'formats' }, FORMATS.map((f) => h('button', { onclick: () => begin(f) }, h('strong', {}, f.title), h('span', { class: 'soft small' }, f.note)))),
+    diary.formats().length
+      ? h('div', { class: 'formats' }, diary.formats().map((f) => h('button', { onclick: () => begin(f) }, h('strong', {}, f.title), h('span', { class: 'soft small' }, questionCount(f)))))
+      : h('div', { class: 'note row spread' }, h('span', {}, 'Тем пока нет.'), h('button', { class: 'main', onclick: () => formatScreen() }, 'Добавить тему')),
     drafts.length > 0 && h('section', {}, h('h2', {}, 'Незаконченные'), entryList(drafts, (e) => interview(e))),
     h('section', {}, h('h2', {}, 'Записи'), done.length ? entryList(done, readScreen) : h('p', { class: 'soft' }, 'Здесь появится первая запись.')),
     h('section', { class: 'stack' }, h('h2', {}, 'Сохранить дневник'),
@@ -173,6 +176,8 @@ async function homeScreen() {
         h('button', { disabled: !done.length, onclick: guard(exportAll) }, 'Скачать Markdown')),
       h('p', { class: 'small soft' }, 'Резервная копия зашифрована твоим паролем. Файл Markdown обычный: его прочитает любой, кто откроет.')));
 }
+const plural = new Intl.PluralRules('ru');
+const questionCount = (f) => `${f.questions.length} ${{ one: 'вопрос', few: 'вопроса' }[plural.select(f.questions.length)] ?? 'вопросов'}`;
 function entryList(list, open) {
   return h('div', { class: 'list' }, list.map((e) => h('button', { onclick: () => open(e) },
     h('div', { class: 'row spread' }, h('strong', {}, e.title), h('span', { class: 'soft small' }, dateText(e.createdAt))),
@@ -187,6 +192,74 @@ async function makeBackup() {
 }
 async function exportAll() {
   await giveFile(`diary-${isoDay(Date.now())}.md`, diaryToMarkdown(diary.sorted().filter((e) => e.status === 'done')), 'text/markdown');
+}
+
+// ---- Настройки: темы и вопросы ----
+const swap = (list, i, j) => { const c = [...list]; [c[i], c[j]] = [c[j], c[i]]; return c; };
+const moveButtons = (what, i, count, move) => [
+  h('button', { class: 'icon', ariaLabel: `Выше: ${what}`, disabled: i === 0, onclick: () => move(i - 1) }, '↑'),
+  h('button', { class: 'icon', ariaLabel: `Ниже: ${what}`, disabled: i === count - 1, onclick: () => move(i + 1) }, '↓'),
+];
+
+function settingsScreen() {
+  leave = null;
+  const list = diary.formats(), missing = FORMATS.filter((d) => !list.some((f) => f.id === d.id));
+  const change = guard(async (next) => { await diary.saveFormats(next); settingsScreen(); });
+  show(h('div', {}, h('button', { class: 'link', onclick: homeScreen }, 'На главную')),
+    h('h1', {}, 'Настройки'),
+    h('section', { class: 'stack' }, h('h2', {}, 'Темы и вопросы'),
+      h('p', { class: 'soft' }, 'Нажми на тему, чтобы изменить её название или вопросы. Уже начатые и готовые записи останутся с прежними вопросами.'),
+      list.length > 0 && h('div', { class: 'list' }, list.map((f, i) => h('div', { class: 'item' },
+        h('button', { onclick: () => formatScreen(f) }, h('strong', {}, f.title), h('div', { class: 'soft small' }, questionCount(f))),
+        moveButtons(f.title, i, list.length, (j) => change(swap(list, i, j)))))),
+      h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => formatScreen() }, 'Добавить тему'),
+        missing.length > 0 && h('button', { onclick: () => change([...list, ...missing]) }, `Вернуть: ${missing.map((f) => f.title).join(', ')}`))));
+}
+
+function formatScreen(format) {
+  const before = diary.formats();
+  let title = format?.title ?? '', questions = format ? [...format.questions] : [''], touched = false, autosaved = false;
+  const id = format?.id ?? crypto.randomUUID();
+  const error = h('p', { role: 'alert' }), box = h('div', { class: 'stack' });
+  const name = h('input', { value: title, placeholder: 'Например, «Разговор с собой»', oninput: () => { title = name.value; touched = true; } });
+
+  function result() {
+    const f = { id, title: title.trim(), questions: questions.map((q) => q.trim()).filter(Boolean) };
+    return f.title && f.questions.length ? f : null;
+  }
+  const save = (f) => diary.saveFormats(format ? before.map((x) => x.id === id ? f : x) : [...before, f]);
+  // Если приложение свернули посреди правки, сохраняем то, что уже можно сохранить.
+  leave = async () => { const f = touched && result(); if (f) { await save(f); autosaved = true; } };
+
+  function render(focus) {
+    box.replaceChildren(...questions.map((q, i) => {
+      const t = h('textarea', { value: q, rows: 1, ariaLabel: `Вопрос ${i + 1}`, placeholder: 'Текст вопроса', oninput: () => { questions[i] = t.value; touched = true; autosize(t); } });
+      const edit = (next) => { questions = next; touched = true; render(); };
+      return h('div', { class: 'question' }, t, h('div', { class: 'row' },
+        moveButtons(`вопрос ${i + 1}`, i, questions.length, (j) => edit(swap(questions, i, j))),
+        h('button', { class: 'icon danger', ariaLabel: `Удалить вопрос ${i + 1}`, onclick: () => edit(questions.filter((_, k) => k !== i)) }, '×')));
+    }));
+    const areas = box.querySelectorAll('textarea');
+    areas.forEach(autosize);
+    if (focus) areas[areas.length - 1].focus();
+  }
+
+  show(h('h1', {}, format ? 'Тема' : 'Новая тема'),
+    h('label', {}, 'Название', name), h('h2', {}, 'Вопросы'), box,
+    h('div', {}, h('button', { onclick: () => { questions.push(''); touched = true; render(true); } }, 'Добавить вопрос')),
+    error,
+    h('div', { class: 'row spread' }, h('div', { class: 'row' },
+      h('button', { class: 'main', onclick: guard(async () => {
+        const f = result();
+        if (!f) { error.textContent = title.trim() ? 'Добавь хотя бы один вопрос.' : 'Дай теме название.'; return; }
+        await save(f); settingsScreen();
+      }) }, 'Сохранить'),
+      h('button', { onclick: guard(async () => { if (autosaved) await diary.saveFormats(before); settingsScreen(); }) }, 'Отмена')),
+    format && h('button', { class: 'danger', onclick: guard(async () => {
+      if (!confirm(`Удалить тему «${format.title}»? Записи по ней останутся.`)) return;
+      await diary.saveFormats(before.filter((x) => x.id !== id)); settingsScreen();
+    }) }, 'Удалить тему')));
+  render();
 }
 
 // ---- Интервью ----

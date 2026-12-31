@@ -1,10 +1,25 @@
 // Дневник: расшифрованные записи в памяти, зашифрованные на диске.
 import * as db from './db.js';
+import { FORMATS } from './formats.js';
 import { createVault, openVault, seal, unseal, validHeader } from './vault.js';
 
 let key = null;
 let queue = Promise.resolve();
 export const entries = new Map();
+
+// Настройки лежат рядом с записями, под тем же шифром, и поэтому попадают в резервную копию.
+const SETTINGS = 'settings';
+let settings = null;
+export const formats = () => settings?.formats ?? FORMATS;
+export function saveFormats(list) {
+  settings = { ...settings, id: SETTINGS, updatedAt: Date.now(), formats: structuredClone(list) };
+  const snapshot = settings;
+  return inOrder(async () => db.putRecord(await seal(key, snapshot)));
+}
+function remember(item) {
+  if (item.id === SETTINGS) settings = item; else entries.set(item.id, item);
+}
+const known = (id) => id === SETTINGS ? settings : entries.get(id);
 
 export const exists = async () => Boolean(await db.getMeta('vault'));
 
@@ -18,7 +33,8 @@ export async function unlock(password) {
   const k = await openVault(await db.getMeta('vault'), password);
   const list = await Promise.all((await db.allRecords()).map((r) => unseal(k, r)));
   entries.clear();
-  for (const e of list) entries.set(e.id, e);
+  settings = null;
+  list.forEach(remember);
   key = k;
 }
 
@@ -61,13 +77,13 @@ export async function restore(text, password) {
   if (!key) {
     if (await exists()) throw new Error('Сначала открой дневник');
     await db.putAll(b.entries, b.vault);
-    for (const e of list) entries.set(e.id, e);
+    list.forEach(remember);
     key = k;
-    return list.length;
+    return entries.size;
   }
-  const fresh = list.filter((e) => !(entries.get(e.id)?.updatedAt >= e.updatedAt));
+  const fresh = list.filter((e) => !(known(e.id)?.updatedAt >= e.updatedAt));
   const sealed = await Promise.all(fresh.map((e) => seal(key, e)));
   await inOrder(() => db.putAll(sealed));
-  for (const e of fresh) entries.set(e.id, e);
-  return fresh.length;
+  fresh.forEach(remember);
+  return fresh.filter((e) => e.id !== SETTINGS).length;
 }
