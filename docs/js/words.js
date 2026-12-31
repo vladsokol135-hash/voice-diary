@@ -18,3 +18,19 @@ function join(words) {
   return s.trim();
 }
 export const append = (base, text) => !text ? base : !base.trim() ? text : base.trimEnd() + (base.endsWith('\n') ? '\n' : ' ') + text;
+
+// Словарь: [{ right: 'Нугзар', heard: ['Нукзар'] }]. Окончание до трёх букв сохраняется: «Нукзаром» → «Нугзаром».
+export function corrector(names) {
+  const rules = names.flatMap((n) => n.heard.map((w) => [w.trim(), n.right.trim()])).filter(([w, r]) => w && r)
+    .sort((a, b) => b[0].length - a[0].length);
+  if (!rules.length) return (text) => text;
+  const map = new Map(rules.map(([w, r]) => [w.toLowerCase(), r]));
+  const escape = (w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  // У коротких слов окончание не трогаем: слишком много случайных совпадений.
+  const any = rules.map(([w]) => `(${escape(w)})${w.length >= 4 ? '(\\p{L}{0,3})' : '()'}`).join('|');
+  const re = new RegExp(`(?<!\\p{L})(?:${any})(?!\\p{L})`, 'giu');
+  return (text) => text.replace(re, (...m) => {
+    const i = m.slice(1, 1 + rules.length * 2).findIndex((g, k) => k % 2 === 0 && g !== undefined);
+    return map.get(m[1 + i].toLowerCase().replace(/\s+/g, ' ')) + m[2 + i];
+  });
+}

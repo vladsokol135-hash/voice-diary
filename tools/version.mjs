@@ -7,6 +7,7 @@ const read = (f) => readFileSync(new URL(f, root));
 const files = readdirSync(root, { recursive: true, withFileTypes: true }).filter((d) => d.isFile())
   .map((d) => `${d.parentPath}/${d.name}`.slice(root.pathname.length).replace(/^\/+/, '')).filter((f) => !f.startsWith('engine/') && f !== 'sw.js').sort();
 const sw = read('sw.js').toString(), line = /const VERSION = '[^']*';/;
+for (const f of files) if (f.startsWith('js/') && !sw.includes(`'${f.slice(3, -3)}'`)) { console.error(`${f} нет в списке SHELL в docs/sw.js`); process.exit(1); }
 const hash = createHash('sha256').update(sw.replace(line, ''));
 for (const f of files) hash.update(f).update(read(f));
 const fresh = sw.replace(line, `const VERSION = '${hash.digest('hex').slice(0, 12)}';`);

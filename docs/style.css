@@ -1,11 +1,11 @@
 :root {
   color-scheme: light dark;
   --bg: #eef2f1; --card: #fbfdfc; --ink: #1b2a2c; --soft: #5a6b6d; --line: #d2dcda;
-  --accent: #1f6a68; --on-accent: #fff; --rec: #b83a2e;
+  --accent: #1f6a68; --chart: #008674; --on-accent: #fff; --rec: #b83a2e;
   --serif: ui-serif, "New York", Georgia, serif;
 }
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #141b1c; --card: #1d2627; --ink: #e4ebea; --soft: #9aabab; --line: #324042; --accent: #7cc4bd; --on-accent: #10201f; --rec: #ef8374; }
+  :root { --bg: #141b1c; --card: #1d2627; --ink: #e4ebea; --soft: #9aabab; --line: #324042; --accent: #7cc4bd; --chart: #1fae9e; --on-accent: #10201f; --rec: #ef8374; }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -79,3 +79,23 @@ progress { width: 100%; height: 8px; accent-color: var(--accent); }
 }
 #toast.show { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+.tabs { display: flex; gap: 8px; }
+.tabs button { flex: 1; }
+[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.moods { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.moods button { padding: 10px 4px; font-size: 14px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.face { font-size: 28px; line-height: 1.2; }
+.past { border-top: 1px solid var(--line); padding-top: 8px; }
+.name { display: grid; grid-template-columns: 1fr 1.4fr auto; gap: 12px; align-items: end; }
+@media (max-width: 560px) { .name { grid-template-columns: 1fr auto; } .name label:nth-child(2) { grid-column: 1; } .moods button { font-size: 12px; } }
+
+summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+.chart-box { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 8px 8px; }
+.chart { display: block; width: 100%; touch-action: pan-y; }
+.chart text { fill: var(--soft); font-size: 14px; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .cross { stroke: var(--soft); stroke-width: 1; }
+.chart .line { stroke: var(--chart); stroke-width: 2; stroke-linecap: round; }
+.chart .dot { fill: var(--chart); stroke: var(--card); stroke-width: 2; }
+.tip { position: absolute; top: -14px; margin-left: 8px; transform: translateX(-50%); background: var(--ink); color: var(--bg); font-size: 14px; padding: 5px 10px; border-radius: 8px; white-space: nowrap; pointer-events: none; }

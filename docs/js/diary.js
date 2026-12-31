@@ -14,6 +14,10 @@ export const formats = () => settings?.formats ?? FORMATS;
 export const saveFormats = (list) => saveSettings({ formats: structuredClone(list) });
 export const autoLock = () => settings?.autoLock ?? { on: true, seconds: 300 };
 export const saveAutoLock = (on, seconds) => saveSettings({ autoLock: { on, seconds } });
+export const voice = () => settings?.voice ?? { read: true, mic: false };
+export const saveVoice = (voice) => saveSettings({ voice });
+export const names = () => settings?.names ?? [];
+export const saveNames = (names) => saveSettings({ names });
 function saveSettings(part) {
   settings = { ...settings, ...part, id: SETTINGS, updatedAt: Date.now() };
   const snapshot = settings;

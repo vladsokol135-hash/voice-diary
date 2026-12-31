@@ -2,7 +2,11 @@ import { FORMATS } from './formats.js';
 import * as diary from './diary.js';
 import * as db from './db.js';
 import * as speech from './speech.js';
-import { append } from './words.js';
+import { append, corrector } from './words.js';
+import { h } from './dom.js';
+import { byDay, byQuestion, onThisDay, search } from './browse.js';
+import { MOODS, moodChart, moodPicker } from './mood.js';
+import * as voice from './voice.js';
 import { WrongPassword } from './vault.js';
 import { dayFiles, diaryToMarkdown, entryToMarkdown, isoDay } from './markdown.js';
 import { zip } from './zip.js';
@@ -11,19 +15,10 @@ const app = document.getElementById('app');
 const DAY = 86_400_000;
 
 // ---- Мелочи ----
-function h(tag, props = {}, ...children) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'class') el.className = v;
-    else el[k] = v;
-  }
-  el.append(...children.flat().filter((c) => c != null && c !== false));
-  return el;
-}
 let leave = null; // что сделать перед уходом с экрана
 function show(...nodes) {
-  app.replaceChildren(...nodes.filter(Boolean));
+  voice.hush();
+  app.replaceChildren(...nodes.flat().filter(Boolean));
   scrollTo(0, 0);
 }
 let toastTimer;
@@ -156,12 +151,13 @@ async function homeScreen() {
   if (!isOpen) lastActive = Date.now();
   isOpen = true; leave = null;
   const list = diary.sorted(), drafts = list.filter((e) => e.status === 'draft'), done = list.filter((e) => e.status === 'done');
+  const memories = onThisDay(done);
   const last = await db.getMeta('backupAt');
   const changed = done.some((e) => !last || e.updatedAt > last);
   const remind = changed && (last ? Date.now() - last > 7 * DAY : done.length >= 3);
 
   show(h('div', { class: 'row spread' }, h('h1', {}, 'О чём поговорим?'), h('div', { class: 'row' },
-      h('button', { class: 'link', onclick: settingsScreen }, 'Настройки'), h('button', { class: 'link', onclick: lock }, 'Закрыть дневник'))),
+      h('button', { class: 'link', onclick: archiveScreen }, 'Записи'), h('button', { class: 'link', onclick: settingsScreen }, 'Настройки'), h('button', { class: 'link', onclick: lock }, 'Закрыть дневник'))),
     engineStatus(),
     update && h('div', { class: 'note row spread' }, h('span', {}, 'Есть новая версия приложения.'), h('button', { onclick: () => update.postMessage('activate') }, 'Обновить')),
     remind && h('div', { class: 'note row spread' },
@@ -171,7 +167,9 @@ async function homeScreen() {
       ? h('div', { class: 'formats' }, diary.formats().map((f) => h('button', { onclick: () => begin(f) }, h('strong', {}, f.title), h('span', { class: 'soft small' }, questionCount(f)))))
       : h('div', { class: 'note row spread' }, h('span', {}, 'Тем пока нет.'), h('button', { class: 'main', onclick: () => formatScreen() }, 'Добавить тему')),
     drafts.length > 0 && h('section', {}, h('h2', {}, 'Незаконченные'), entryList(drafts, (e) => interview(e))),
-    h('section', {}, h('h2', {}, 'Записи'), done.length ? entryList(done, readScreen) : h('p', { class: 'soft' }, 'Здесь появится первая запись.')),
+    memories.length > 0 && h('section', {}, h('h2', {}, 'В этот день'), h('div', { class: 'list' }, memories.map((m) => entryRow(m.entry, () => readScreen(m.entry, homeScreen), m.label)))),
+    h('section', {}, h('h2', {}, 'Последние записи'), done.length ? entryList(done.slice(0, 5), (e) => readScreen(e, homeScreen)) : h('p', { class: 'soft' }, 'Здесь появится первая запись.'),
+      done.length > 5 && h('button', { class: 'link', onclick: archiveScreen }, `Все записи: ${done.length}`)),
     h('section', { class: 'stack' }, h('h2', {}, 'Сохранить дневник'),
       h('div', { class: 'row' },
         h('button', { onclick: guard(makeBackup) }, 'Резервная копия'),
@@ -182,9 +180,54 @@ async function homeScreen() {
 const plural = new Intl.PluralRules('ru');
 const questionCount = (f) => `${f.questions.length} ${{ one: 'вопрос', few: 'вопроса' }[plural.select(f.questions.length)] ?? 'вопросов'}`;
 function entryList(list, open) {
-  return h('div', { class: 'list' }, list.map((e) => h('button', { onclick: () => open(e) },
-    h('div', { class: 'row spread' }, h('strong', {}, e.title), h('span', { class: 'soft small' }, dateText(e.createdAt))),
-    h('div', { class: 'preview soft' }, e.answers.map((a) => a.text.trim()).filter(Boolean).join(' ')))));
+  return h('div', { class: 'list' }, list.map((e) => entryRow(e, () => open(e))));
+}
+function entryRow(e, open, when = dateText(e.createdAt), preview = e.answers.map((a) => a.text.trim()).filter(Boolean).join(' ')) {
+  return h('button', { onclick: open },
+    h('div', { class: 'row spread' }, h('strong', {}, e.title, moodIcon(e)), h('span', { class: 'soft small' }, when)),
+    h('div', { class: 'preview soft' }, preview));
+}
+const moodIcon = (e) => e.mood && h('span', { role: 'img', ariaLabel: `настроение: ${MOODS[e.mood].name}` }, ` ${MOODS[e.mood].icon}`);
+
+// ---- Просмотр записей: по дням и по вопросам, с поиском ----
+const archive = { tab: 'days', query: '' }; // помним, чтобы вернуться туда же
+function archiveScreen() {
+  leave = null;
+  const done = diary.sorted().filter((e) => e.status === 'done'), chart = moodChart(done), results = h('div', { class: 'stack' });
+  const field = h('input', { type: 'search', value: archive.query, placeholder: 'Слово, тема, «31 декабря», «31.12», «хорошо»', ariaLabel: 'Поиск по записям', oninput: () => { archive.query = field.value; render(); } });
+  const tab = (id, name) => h('button', { onclick: () => { archive.tab = id; render(); } }, name);
+  const tabs = { days: tab('days', 'По дням'), questions: tab('questions', 'По вопросам') };
+  const time = new Intl.DateTimeFormat('ru', { hour: '2-digit', minute: '2-digit' });
+
+  function render() {
+    for (const [id, b] of Object.entries(tabs)) b.ariaPressed = String(id === archive.tab);
+    const find = search(archive.query);
+    let found;
+    if (archive.tab === 'days') {
+      found = byDay(done.filter(find.entry)).map((day) => h('section', {}, h('h2', {}, dayText(day[0].createdAt)),
+        h('div', { class: 'list' }, day.map((e) => entryRow(e, () => readScreen(e, archiveScreen), time.format(e.createdAt), find.preview(e))))));
+    } else {
+      const list = byQuestion(done, find.answer);
+      found = list.length ? [h('div', { class: 'list' }, list.map(({ q, answers }) => h('button', { onclick: () => questionScreen(q, archiveScreen) },
+        h('strong', {}, q), h('div', { class: 'soft small' }, `Ответов: ${answers.length}, последний ${dayText(answers[0].entry.createdAt)}`))))] : [];
+    }
+    results.replaceChildren(...(found.length ? found : [h('p', { class: 'soft' }, done.length ? 'Ничего не нашлось. Попробуй другое слово или только начало слова.' : 'Записей пока нет.')]));
+  }
+  render();
+  show(h('div', {}, h('button', { class: 'link', onclick: homeScreen }, 'На главную')), h('h1', {}, 'Записи'), field,
+    h('div', { class: 'tabs', role: 'group', ariaLabel: 'Как показать записи' }, Object.values(tabs)),
+    chart && h('details', { open: true }, h('summary', {}, 'Настроение за 30 дней'), chart), results);
+}
+// Все ответы на один вопрос, новые сверху
+function questionScreen(q, back) {
+  leave = null;
+  const { answers } = byQuestion(diary.sorted().filter((e) => e.status === 'done'), (_, a) => a.q.trim() === q)[0] ?? { answers: [] };
+  const again = () => questionScreen(q, back);
+  show(h('div', {}, h('button', { class: 'link', onclick: back }, 'Назад')),
+    h('div', {}, h('h1', {}, q), h('p', { class: 'soft' }, `Ответов: ${answers.length}`)),
+    answers.map(({ entry, text }) => h('section', { class: 'past' },
+      h('div', { class: 'row spread' }, h('h3', {}, dayText(entry.createdAt), moodIcon(entry)), h('button', { class: 'link', onclick: () => readScreen(entry, again) }, 'Вся запись')),
+      h('p', { class: 'answer' }, text))));
 }
 async function makeBackup() {
   const at = Date.now();
@@ -244,7 +287,33 @@ function settingsScreen() {
         moveButtons(f.title, i, list.length, (j) => change(swap(list, i, j)))))),
       h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => formatScreen() }, 'Добавить тему'),
         missing.length > 0 && h('button', { onclick: () => change([...list, ...missing]) }, `Вернуть: ${missing.map((f) => f.title).join(', ')}`))),
-    autoLockSection());
+    voiceSection(), namesSection(), autoLockSection());
+}
+
+function voiceSection() {
+  const now = diary.voice();
+  const save = guard(async () => { mic.disabled = !read.checked; await diary.saveVoice({ read: read.checked, mic: mic.checked }); });
+  const read = h('input', { type: 'checkbox', checked: now.read, onchange: save });
+  const mic = h('input', { type: 'checkbox', checked: now.mic, disabled: !now.read, onchange: save });
+  const note = h('p', { class: 'small soft' });
+  voice.available().then((ok) => { if (!ok) note.textContent = 'На этом устройстве не нашлось русского голоса, который работает без интернета. На iPad его можно скачать в настройках: «Универсальный доступ» → «Устный контент» → «Голоса».'; });
+  return h('section', { class: 'stack' }, h('h2', {}, 'Вопросы вслух'),
+    h('label', { class: 'check' }, read, h('span', {}, 'Читать вопросы вслух')),
+    h('label', { class: 'check' }, mic, h('span', {}, 'После вопроса сразу включать микрофон', h('span', { class: 'soft small' }, 'Останется отвечать и нажимать «Дальше».'))), note);
+}
+
+function namesSection() {
+  let rows = diary.names().map((n) => ({ right: n.right, heard: n.heard.join(', ') }));
+  const box = h('div', { class: 'stack' });
+  const save = guard(() => diary.saveNames(rows.map((r) => ({ right: r.right.trim(), heard: r.heard.split(',').map((w) => w.trim().replace(/\s+/g, ' ')).filter(Boolean) })).filter((r) => r.right && r.heard.length)));
+  const render = () => box.replaceChildren(...rows.map((r, i) => h('div', { class: 'name' },
+    h('label', {}, 'Правильно', h('input', { value: r.right, placeholder: 'Нугзар', oninput: (e) => { r.right = e.target.value; }, onchange: save })),
+    h('label', {}, 'Как распознаётся', h('input', { value: r.heard, placeholder: 'Нукзар, Нук зар', oninput: (e) => { r.heard = e.target.value; }, onchange: save })),
+    h('button', { class: 'icon danger', ariaLabel: `Удалить слово ${i + 1}`, onclick: () => { rows = rows.filter((x) => x !== r); render(); save(); } }, '×'))));
+  render();
+  return h('section', { class: 'stack' }, h('h2', {}, 'Имена и слова'),
+    h('p', { class: 'soft' }, 'Если имя или название распознаётся с ошибкой, впиши оба варианта. Дальше дневник будет исправлять его сам, вместе с окончаниями: «Нукзаром» станет «Нугзаром».'),
+    box, h('div', {}, h('button', { onclick: () => { rows.push({ right: '', heard: '' }); render(); box.lastChild.querySelector('input').focus(); } }, 'Добавить слово')));
 }
 
 const MIN_LOCK = 10, MAX_LOCK = 86_400;
@@ -322,7 +391,8 @@ const hasText = (e) => e.answers.some((a) => a.text.trim());
 
 function interview(entry) {
   const a = entry.answers[entry.step], lastStep = entry.step === entry.answers.length - 1;
-  let rec = null, busy = false, saveTimer;
+  const fix = corrector(diary.names());
+  let rec = null, busy = false, saveTimer, micWhenReady = false;
   const text = h('textarea', { value: a.text, placeholder: 'Нажми «Ответить голосом» или напиши здесь', ariaLabel: a.q, oninput: () => store(text.value) });
   const mic = h('button', { class: 'mic main', onclick: guard(toggle) });
   const back = h('button', { onclick: guard(() => go(entry.step - 1)) }, 'Назад');
@@ -351,10 +421,13 @@ function interview(entry) {
   async function toggle() { return rec ? stopRec() : startRec(); }
   async function startRec() {
     if (busy) return;
+    voice.hush(); // чтобы голос не попал в запись
+    micWhenReady = false;
     busy = true; refresh();
     const base = text.value;
     const r = new speech.Recording({
       onText: (live, final) => {
+        live = fix(live); final = fix(final);
         if (append(base, live) !== text.value) lastActive = Date.now(); // речь тоже считается действием
         text.value = append(base, live);
         text.scrollTop = text.scrollHeight;
@@ -378,7 +451,7 @@ function interview(entry) {
     if (!rec) return stopping;
     return stopping ??= (async () => {
       busy = true; refresh();
-      try { a.text = append(rec.base, await rec.stop()); }
+      try { a.text = append(rec.base, fix(await rec.stop())); }
       catch (e) { engineLost(e); }
       text.value = a.text;
       rec = null; busy = false; stopping = null;
@@ -403,31 +476,44 @@ function interview(entry) {
     entry.answers = entry.answers.filter((x) => x.text.trim());
     entry.status = 'done'; entry.step = 0;
     await saveEntry(entry);
-    editScreen(entry, true);
+    editScreen(entry);
   }
   leave = flush;
-  addEventListener('engine', function onEngine() { if (mic.isConnected) refresh(); else removeEventListener('engine', onEngine); });
+  async function ask() {
+    const whole = await voice.say(a.q);
+    if (!whole || !diary.voice().mic || !mic.isConnected || document.hidden || rec || busy || text.value.trim()) return;
+    lastActive = Date.now();
+    if (engine.state === 'ready') await startRec(); else micWhenReady = true;
+  }
+  const listen = h('button', { class: 'link', hidden: true, onclick: guard(() => rec || busy ? null : ask()) }, 'Прослушать');
+  voice.available().then((ok) => { listen.hidden = !ok; });
+  addEventListener('engine', function onEngine() { if (mic.isConnected) { refresh(); if (micWhenReady && engine.state === 'ready' && !document.hidden) guard(startRec)(); } else removeEventListener('engine', onEngine); });
   refresh();
   show(h('div', { class: 'interview' },
     h('div', { class: 'row spread' }, h('span', { class: 'soft' }, `${entry.title}, вопрос ${entry.step + 1} из ${entry.answers.length}`), exit),
-    h('div', {}, h('h1', {}, a.q), h('p', { class: 'soft' }, dayText(entry.createdAt))), engineStatus(), text,
+    h('div', {}, h('h1', {}, a.q), h('div', { class: 'row spread' }, h('p', { class: 'soft' }, dayText(entry.createdAt)), listen)), engineStatus(), text,
     h('div', { class: 'row spread' }, back, mic, next)));
+  if (diary.voice().read) guard(ask)();
 }
 
 // ---- Чтение и правка ----
-function readScreen(entry) {
+function readScreen(entry, back) {
   leave = null;
-  show(h('div', { class: 'row spread' }, h('button', { class: 'link', onclick: homeScreen }, 'К записям'), h('button', { onclick: () => editScreen(entry) }, 'Править')),
-    h('div', {}, h('h1', {}, entry.title), h('p', { class: 'soft' }, dateText(entry.createdAt))),
-    entry.answers.map((a) => h('section', { class: 'stack' }, h('h3', {}, a.q), h('p', { class: 'answer' }, a.text))).reduce((box, s) => (box.append(s), box), h('div', { class: 'stack' })),
+  const all = diary.sorted().filter((e) => e.status === 'done');
+  const answered = (q) => all.filter((e) => e.answers.some((a) => a.q.trim() === q.trim() && a.text.trim())).length;
+  show(h('div', { class: 'row spread' }, h('button', { class: 'link', onclick: back }, 'Назад'), h('button', { onclick: () => editScreen(entry, back) }, 'Править')),
+    h('div', {}, h('h1', {}, entry.title, moodIcon(entry)), h('p', { class: 'soft' }, dateText(entry.createdAt))),
+    entry.answers.map((a) => h('section', { class: 'stack' }, h('h3', {}, a.q), h('p', { class: 'answer' }, a.text),
+      answered(a.q) > 1 && h('button', { class: 'link', onclick: () => questionScreen(a.q.trim(), () => readScreen(entry, back)) }, `Все ответы на этот вопрос: ${answered(a.q)}`))),
     h('div', { class: 'row spread' },
       h('button', { onclick: guard(() => giveFile(`diary-${isoDay(entry.createdAt)}.md`, entryToMarkdown(entry), 'text/markdown')) }, 'Скачать Markdown'),
       h('button', { class: 'danger', onclick: guard(async () => {
         if (!confirm('Удалить эту запись? Вернуть её можно будет только из резервной копии.')) return;
-        await diary.remove(entry.id); homeScreen();
+        await diary.remove(entry.id); back();
       }) }, 'Удалить')));
 }
-function editScreen(entry, justFinished = false) {
+function editScreen(entry, back) {
+  const justFinished = !back; // сразу после интервью возвращаться некуда, кроме главной
   let timer;
   const write = () => { clearTimeout(timer); timer = null; return saveEntry(entry); };
   const flush = async () => { if (timer) await write(); };
@@ -438,8 +524,9 @@ function editScreen(entry, justFinished = false) {
   });
   show(h('div', {}, h('h1', {}, justFinished ? 'Запись сохранена' : 'Правка'),
     h('p', { class: 'soft' }, justFinished ? 'Перечитай и поправь, если что-то распозналось неточно. Правки сохраняются сами.' : 'Правки сохраняются сами.')),
+  h('section', {}, h('h2', {}, 'Настроение'), moodPicker(entry.mood, (m) => { entry.mood = m; write(); })),
   h('div', { class: 'stack' }, areas),
-  h('div', { class: 'row' }, h('button', { class: 'main', onclick: guard(async () => { await flush(); justFinished ? homeScreen() : readScreen(entry); }) }, 'Готово')));
+  h('div', { class: 'row' }, h('button', { class: 'main', onclick: guard(async () => { await flush(); justFinished ? homeScreen() : readScreen(entry, back); }) }, 'Готово')));
   app.querySelectorAll('textarea').forEach(autosize);
 }
 

@@ -25,6 +25,8 @@ node tools/version.mjs   # после любой правки в docs/, инач
 node tests/e2e.cjs       # сквозной тест, нужен Playwright с Chromium
 node tests/settings.cjs  # темы и вопросы
 node tests/lock.cjs      # блокировка и выгрузка по дням
+node tests/browse.cjs    # просмотр, поиск, настроение, вопросы вслух, словарь
+node tests/unit.mjs      # логика без браузера
 ```
 
 При замене файлов в `docs/engine/` смени имя `ENGINE_CACHE` в `docs/js/speech.js` и `docs/sw.js`.

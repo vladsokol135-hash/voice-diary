@@ -20,7 +20,7 @@ async function idle({ open }, shot) {
   assert(await page.isVisible('textarea'), 'закрылся во время набора');
   await locked(page, 14000); step('набор текста не прерывается, без действий дневник закрывается');
   await unlock(page); await page.waitForSelector('.list >> text=слово слово');
-  await page.click('text=Настройки'); await page.click('input[type=checkbox]'); await page.waitForSelector('text=больше не закрывается сам'); await page.click('text=На главную');
+  await page.click('text=Настройки'); await page.click('text=Закрывать дневник при бездействии'); await page.waitForSelector('text=больше не закрывается сам'); await page.click('text=На главную');
   await page.waitForTimeout(12000); assert(await page.isVisible('.formats')); step('выключенная блокировка не срабатывает');
 }
 async function speaking({ open }) {
